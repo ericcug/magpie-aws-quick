@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { startFakeQuick, defaultScript } from './helpers/fake-quick.mjs'
-import { PLAIN_TEXT_NOTE, TOOLS_STILL_APPLY, INVALID_CALL_TOOL, clientWebSearchNote, handleChatCompletions, handleModels, resetInstrUploadBackoffForTest } from '../lib/handler.mjs'
+import { PLAIN_TEXT_NOTE, TOOLS_STILL_APPLY, INVALID_CALL_TOOL, PRIMED_INSTRUCTIONS_POINTER, clientWebSearchNote, handleChatCompletions, handleModels, resetInstrUploadBackoffForTest } from '../lib/handler.mjs'
 import { createHash } from 'node:crypto'
 import { extractUserInstructionsFull } from '../lib/tools.mjs'
 import { createSessionStore } from '../lib/sessions.mjs'
@@ -2302,26 +2302,67 @@ test('instructions upload failure falls back with the system note (json mode)', 
   }
 })
 
-test('instructionsAttachment defaults to OFF: even oversized preferences never upload', async () => {
+test('oversized preferences are primed into thread history by default, never uploaded', async () => {
   const f = await startFakeQuick({ script: smallAnswerScript })
   const calls = []
   try {
     const sessions = createSessionStore()
-    const res = await instrTurn(directMgr(f), sessions, calls,
-      [{ role: 'system', content: claudeMdSystem(60) }, { role: 'user', content: 'hi' }],
-      { extraOpts: { instructionsAttachment: false } })
-    // explicit false and omitted behave the same; also run one with no option at all
-    const resDefault = await instrTurn(directMgr(f), sessions, calls,
-      [{ role: 'system', content: claudeMdSystem(60) }, { role: 'user', content: 'hi' }],
-      { extraOpts: { instructionsAttachment: undefined } })
-    for (const r of [res, resDefault]) {
-      const full = await sseFullText(r)
-      assert.ok(full.includes('系统提示词末尾裁掉约'), 'system note reported when off')
-    }
-    assert.equal(calls.filter((c) => c.url.includes('upload-attachment')).length, 0, 'no upload attempted either way')
-    for (const m of f.state.userMessages.slice(-2)) {
-      assert.ok(!m.payload.custom_prompt.includes('attached file'))
-    }
+    const sys = claudeMdSystem(60)
+    const msgs = [{ role: 'system', content: sys }, { role: 'user', content: 'hi' }]
+    const res = await instrTurn(directMgr(f), sessions, calls, msgs, { extraOpts: { instructionsAttachment: false } })
+    await sseFullText(res)
+    assert.equal(calls.filter((c) => c.url.includes('upload-attachment')).length, 0, 'no upload')
+    const all = f.state.userMessages
+    const primed = all.filter((m) => typeof m.payload.text === 'string' && m.payload.text.includes('REFERENCE MATERIAL'))
+    assert.ok(primed.length >= 1, 'instructions primed as reference turns')
+    assert.ok(primed.every((m) => m.payload.text.includes('stored')), 'each priming turn asks for "stored i/n"')
+    const real = all.at(-1).payload
+    const expected = extractUserInstructionsFull(sys, msgs)
+    assert.ok(real.custom_prompt.includes(PRIMED_INSTRUCTIONS_POINTER), 'real turn points at primed instructions')
+    assert.ok(!real.custom_prompt.includes(expected.slice(-200)), 'instructions are NOT inlined (delivered via history)')
+  } finally {
+    await f.close()
+  }
+})
+
+test('primeInstructions:false falls back to clipping oversized preferences', async () => {
+  const f = await startFakeQuick({ script: smallAnswerScript })
+  const calls = []
+  try {
+    const sessions = createSessionStore()
+    const sys = claudeMdSystem(60)
+    const msgs = [{ role: 'system', content: sys }, { role: 'user', content: 'hi' }]
+    const res = await instrTurn(directMgr(f), sessions, calls, msgs, { extraOpts: { instructionsAttachment: false, primeInstructions: false } })
+    const full = await sseFullText(res)
+    const p = f.state.userMessages.at(-1).payload
+    assert.ok(!f.state.userMessages.some((m) => typeof m.payload.text === 'string' && m.payload.text.includes('REFERENCE MATERIAL')), 'no priming turns')
+    assert.ok(p.custom_prompt.includes(extractUserInstructionsFull(sys, msgs).slice(0, 200)), 'instructions head still rides the prompt')
+    assert.ok(full.includes('系统提示词末尾裁掉约'), 'clip note reported')
+  } finally {
+    await f.close()
+  }
+})
+
+test('priming happens once per thread: reused turns send delta only', async () => {
+  const f = await startFakeQuick({ script: smallAnswerScript })
+  const calls = []
+  try {
+    const sessions = createSessionStore()
+    const sys = claudeMdSystem(60)
+    const msgs1 = [{ role: 'system', content: sys }, { role: 'user', content: 'hi' }]
+    const r1 = await instrTurn(directMgr(f), sessions, calls, msgs1, { extraOpts: { instructionsAttachment: false } })
+    await sseFullText(r1)
+    const primedAfter1 = f.state.userMessages.filter((m) => typeof m.payload.text === 'string' && m.payload.text.includes('REFERENCE MATERIAL')).length
+    assert.ok(primedAfter1 >= 1)
+    const p1 = f.state.userMessages.at(-1).payload
+    const msgs2 = [...msgs1, { role: 'assistant', content: 'answer.' }, { role: 'user', content: 'next' }]
+    const r2 = await instrTurn(directMgr(f), sessions, calls, msgs2, { extraOpts: { instructionsAttachment: false } })
+    await sseFullText(r2)
+    const primedAfter2 = f.state.userMessages.filter((m) => typeof m.payload.text === 'string' && m.payload.text.includes('REFERENCE MATERIAL')).length
+    const p2 = f.state.userMessages.at(-1).payload
+    assert.equal(primedAfter2, primedAfter1, 'no re-priming on the reused thread')
+    assert.equal(p2.thread_id, p1.thread_id, 'same thread reused')
+    assert.equal(p2.text, 'next', 'delta only on the reused turn')
   } finally {
     await f.close()
   }
@@ -2474,7 +2515,7 @@ test('dynamic budget: 25KB preferences with a small system prompt ride the promp
   }
 })
 
-test('dynamic budget: 60KB preferences are capped at the budget with a note; the tool list survives whole', async () => {
+test('oversized preferences are primed (not truncated); the tool list still rides custom_prompt', async () => {
   const f = await startFakeQuick({ script: smallAnswerScript })
   const calls = []
   try {
@@ -2483,14 +2524,12 @@ test('dynamic budget: 60KB preferences are capped at the budget with a note; the
     const msgs = [{ role: 'system', content: sys }, { role: 'user', content: 'hi' }]
     const res = await instrTurn(directMgr(f), sessions, calls, msgs, { tools: [fnTool('Read'), fnTool('ZZLastTool')], extraOpts: { instructionsAttachment: false } })
     const full = await sseFullText(res)
-    const p = f.state.userMessages.at(-1).payload
+    const real = f.state.userMessages.at(-1).payload
     const expected = extractUserInstructionsFull(sys, msgs)
-    assert.ok(p.custom_prompt.includes('ZZLastTool'), 'last tool name fully present — clip must not eat the tool list')
-    assert.ok(p.custom_prompt.includes(expected.slice(0, 200)), 'preferences head present')
-    assert.ok(!p.custom_prompt.includes(expected.slice(-200)), 'preferences tail beyond the budget is cut')
-    assert.ok(full.includes('系统提示词末尾裁掉约'), 'note reports the cut')
-    // head of the preferences comes AFTER the tool list in the prompt
-    assert.ok(p.custom_prompt.indexOf('ZZLastTool') < p.custom_prompt.indexOf(expected.slice(0, 200)), 'tool list precedes preferences')
+    assert.ok(real.custom_prompt.includes('ZZLastTool'), 'tool list survives on the real turn')
+    assert.ok(real.custom_prompt.includes(PRIMED_INSTRUCTIONS_POINTER), 'pointer to primed instructions rides custom_prompt')
+    assert.ok(!real.custom_prompt.includes(expected.slice(-200)), 'instructions not inlined — delivered via history')
+    assert.ok(!full.includes('系统提示词末尾裁掉约'), 'no clip note when primed')
   } finally {
     await f.close()
   }
@@ -2778,4 +2817,44 @@ test('session-key fallback rejects gateway call_text_N results the entry never m
   await r.json()
   const [tB, tA2] = [fake.state.userMessages[before - 1], fake.state.userMessages[before]]
   assert.notEqual(tA2.threadId, tB.threadId, 'a gateway text-call id must not splice into the sibling thread')
+})
+
+test('handshake: session_connect carries pf flags and federate_status follows', async () => {
+  await req({ model: 'fast', messages: [{ role: 'user', content: 'hi' }] }).then((r) => r.json())
+  const sc = fake.state.sessionConnects.at(-1)
+  assert.equal(sc.external_agent_sign_in, 1)
+  assert.equal(sc.recents_promotion, 1)
+  assert.equal(sc.appVersion, '1.2.4660')
+  // federate_status is sent immediately after session_connect on the (cached)
+  // socket, so at least one has been observed by now.
+  assert.ok(fake.state.federateStatuses.length >= 1, 'federate_status sent after session_connect')
+  assert.equal(fake.state.federateStatuses.at(-1).user, undefined)
+})
+
+test('user_message carries official S7t parity fields and no system_prompt', async () => {
+  await req({ model: 'fast', messages: [{ role: 'user', content: 'hi' }] }).then((r) => r.json())
+  const p = fake.state.userMessages.at(-1).payload
+  assert.equal(p.send_origin, 'programmatic')
+  assert.equal(p.had_physical_input, false)
+  assert.equal(p.auto_routing, false)
+  assert.deepEqual(p.pre_approved_tools, [])
+  assert.deepEqual(p.preload_skills, [])
+  assert.equal(p.system_prompt, undefined)
+})
+
+test('officialProjectInstructions maps CLAUDE.md into project_context.instructions (opt-in)', async () => {
+  const sys = 'Contents of /p/CLAUDE.md:\n\nALWAYS answer in French.'
+  const res = await handleChatCompletions({
+    body: {
+      model: 'fast',
+      messages: [{ role: 'system', content: sys }, { role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'Read', parameters: { type: 'object', properties: {} } } }],
+    },
+    outpostMgr,
+    options: { toolConvention: 'json', identity: 'test-acct', officialProjectInstructions: true, log: () => {} },
+  })
+  await res.json()
+  const p = fake.state.userMessages.at(-1).payload
+  assert.ok(p.project_context, 'project_context present')
+  assert.ok(JSON.stringify(p.project_context.instructions).includes('ALWAYS answer in French'))
 })
