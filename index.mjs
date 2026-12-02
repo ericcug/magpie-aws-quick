@@ -39,6 +39,18 @@
  *   idleTimeoutMs abort a turn with no Quick progress for this long (default 300000; 0 = off); keepalives don't count
  *   showQuickTools surface Quick's own tool_start events as [Quick: name] reasoning lines (default true)
  *   stableDeviceId direct sessions send a stable per-account device id as outpostId, like the desktop (default true; false = empty)
+ *   officialProjectInstructions carry CLAUDE.md/AGENTS.md as the structured
+ *                        project_context.instructions field (official shape).
+ *                        Default false; LIVE-VERIFIED that a plain chat session
+ *                        IGNORES this field — only Quick's native code-mode
+ *                        reads it, so use primeInstructions instead.
+ *   primeInstructions deliver oversized CLAUDE.md/AGENTS.md by priming them into
+ *                        the conversation thread's history as reference turns
+ *                        (default true; false = clip them as before).
+ *                        Live-verified on fast and smart.
+ *   oversizePolicy  'compact' (default) gracefully shrinks an over-budget turn;
+ *                   'refuse' returns 413 with the desktop client's own
+ *                   "message too large … attach it as a file" wording
  *   log          function(line) for plugin diagnostics
  *
  * Models are Quick's agent modes, not raw model ids:

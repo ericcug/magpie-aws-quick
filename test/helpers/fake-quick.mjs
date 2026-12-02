@@ -116,6 +116,7 @@ export async function startFakeQuick({ script, session, connectError, staleStop 
     connections: 0,
     userMessages: [],   // decoded user_message payloads, in order
     sessionConnects: [],
+    federateStatuses: [], // decoded federate_status payloads, in order
     stopGenerations: [], // decoded stop_generation payloads, in order
     pings: 0,
   }
@@ -193,6 +194,10 @@ export async function startFakeQuick({ script, session, connectError, staleStop 
           }
           sendEs({ type: 'session_established', payload: {} })
           sendEs({ type: 'connected', payload: {} })
+          return
+        }
+        if (t === 'federate_status') {
+          state.federateStatuses.push(inner.payload || {})
           return
         }
         if (t === 'ping') {

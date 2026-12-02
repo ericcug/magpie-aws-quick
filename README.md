@@ -298,6 +298,46 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{�
   model — `'json'` asks for ```json `need_tool` blocks (works on every mode);
   `'tag'` restores the older `<tool_call>` text convention as a fallback.
 
+### Official-client conversion parity
+
+The adapter's outbound frames are modelled on the Amazon Quick desktop client
+(reverse-engineered from v1.2.4759, see `lib/official.mjs`), so the request
+shape matches what the real app sends:
+
+- **Handshake**: `session_connect` carries the connection identity (`ff()`) and
+  feature flags (`pf()`), followed immediately by `federate_status`, then `ping`.
+- **`user_message`**: includes the official fields `send_origin`,
+  `had_physical_input`, `auto_routing`, `pre_approved_tools`, `preload_skills`
+  (and `project_context` when enabled). There is **no** `system_prompt` field —
+  caller instructions ride in `custom_prompt`, matching the app.
+- **Attachments**: entries carry `path`/`attachmentId`/`contentSha256`; inline
+  base64 is dropped whenever an out-of-band ref exists (the app's `oYe`).
+- **Frame budget**: `lib/official.mjs` ports the app's `assessPayload` (48 KB
+  soft), `fitFrame` (50 KB hard) and `project_context.instructions` line-aware
+  truncation with content-hash refs.
+
+Two opt-in options tune behaviour:
+
+- `primeInstructions` (default `true`): oversized CLAUDE.md / AGENTS.md /
+  `<user_instructions>` are delivered intact by splitting them into chunks and
+  priming them into the conversation thread's history as reference turns, then
+  running the real turn on that thread with a short pointer. This is the
+  live-verified way to beat the 64KB frame limit: the model reads the earlier
+  turns from server-side history. `false` restores the old clipping behaviour.
+- `officialProjectInstructions` (default `false`): carry those instructions as
+  the structured `project_context.instructions` field instead. **Live-verified
+  that a plain chat session IGNORES this field** (only Quick's native code-mode
+  reads it), so it is not a delivery channel for this adapter — kept for
+  experiment only.
+- `oversizePolicy` (default `'compact'`): `'compact'` shrinks an over-budget turn
+  gracefully; `'refuse'` returns HTTP 413 with the desktop client's own
+  "message too large … attach it as a file" wording instead.
+
+Live verification (v1.2.4759, one stored OAuth account): a marker placed in
+`text` or `custom_prompt` was recalled; the same marker in `system_prompt` or
+`project_context.instructions` was **not**; and a rule at the end of a 34KB
+CLAUDE.md was recalled **only** with `primeInstructions` on.
+
 ## FAQ
 
 **After signing in to a second account, the first one stopped working.**

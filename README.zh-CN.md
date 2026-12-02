@@ -244,6 +244,40 @@ magpie login aws-quick              # 按提示选择登录方式
   用 ```json 的 `need_tool` 块（所有模式可用）；`'tag'` 回退到旧的 `<tool_call>`
   文本约定。
 
+### 官方客户端转换对齐
+
+本适配器的出站帧按 Amazon Quick 桌面客户端（从 v1.2.4759 逆向，见
+`lib/official.mjs`）建模，请求形状与真实 App 一致：
+
+- **握手**：`session_connect` 带连接身份（`ff()`）与特性位（`pf()`），随后立即
+  发 `federate_status`，再发 `ping`。
+- **`user_message`**：带上官方字段 `send_origin`、`had_physical_input`、
+  `auto_routing`、`pre_approved_tools`、`preload_skills`（开启时还有
+  `project_context`）。**不再发 `system_prompt`**——调用方指令走 `custom_prompt`，
+  与 App 一致。
+- **附件**：条目带 `path`/`attachmentId`/`contentSha256`；一旦有 out-of-band 引用
+  就丢掉内联 base64（App 的 `oYe`）。
+- **帧预算**：`lib/official.mjs` 移植了 App 的 `assessPayload`（48KB 软）、
+  `fitFrame`（50KB 硬）以及 `project_context.instructions` 的按行截断 + 内容哈希引用。
+
+两个可选项：
+
+- `primeInstructions`（默认 `true`）：超长的 CLAUDE.md / AGENTS.md /
+  `<user_instructions>` 会被切成若干块，作为“参考材料”预热进本对话 thread 的历史，
+  正式一轮只带一句指针。这是实测能绕过 64KB 单帧上限的办法——模型从服务端历史里
+  读取这些更早的 turn。设为 `false` 恢复旧的截断行为。
+- `officialProjectInstructions`（默认 `false`）：改用结构化的
+  `project_context.instructions` 字段承载上述指令。**已实测：普通聊天会话会忽略该
+  字段**（只有 Quick 原生 code-mode 才读它），所以它不是本适配器可用的投递通道，
+  仅保留做实验。
+- `oversizePolicy`（默认 `'compact'`）：`'compact'` 对超预算的一轮优雅压缩；
+  `'refuse'` 则返回 HTTP 413，并用桌面客户端原话“message too large … attach it as
+  a file”提示。
+
+实测（v1.2.4759，单个已登录 OAuth 账号）：把标记放进 `text` 或 `custom_prompt`
+能被回忆；放进 `system_prompt` 或 `project_context.instructions` **不能**；而把规则
+放在 34KB CLAUDE.md 的**末尾**时，只有开启 `primeInstructions` 才能被回忆。
+
 ## 常见问题
 
 **登录第二个账号后，第一个账号失效了。**
