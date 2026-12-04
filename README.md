@@ -308,7 +308,9 @@ shape matches what the real app sends:
   feature flags (`pf()`), followed immediately by `federate_status`, then `ping`.
 - **`user_message`**: includes the official fields `send_origin`,
   `had_physical_input`, `auto_routing`, `pre_approved_tools`, `preload_skills`
-  (and `project_context` when enabled). There is **no** `system_prompt` field —
+  and `incognito: true` (every relay turn is private: no long-term-memory or
+  knowledge-graph read/write, and it stays out of recent conversations), plus
+  `project_context` when enabled. There is **no** `system_prompt` field —
   caller instructions ride in `custom_prompt`, matching the app.
 - **Attachments**: entries carry `path`/`attachmentId`/`contentSha256`; inline
   base64 is dropped whenever an out-of-band ref exists (the app's `oYe`).
@@ -368,7 +370,12 @@ browser or in a private/incognito window, without signing out of the others.
   refused as prompt injection on smart; the JSON form succeeds on fast,
   balanced and smart, verified live). `toolConvention: 'tag'` restores the
   `<tool_call>{json}</tool_call>` convention as a fallback;
-  `tool`-role results render as `[tool_result …]` continuing the same thread. The full tool spec is sent
+  `tool`-role results render as `[tool_result …]` continuing the same thread.
+  Both parsers only accept declared tool names (case-insensitive), ignore
+  tool-call examples inside Markdown fences/backticks, and drop a fabricated
+  `<tool_result>` emitted immediately after a call; the tag parser also accepts
+  Anthropic `<function_calls><invoke><parameter>` XML with schema type coercion.
+  The full tool spec is sent
   once per thread; later turns on a reused thread carry only a short
   reminder, because everything in the message stays in Quick's thread
   history and counts toward the context, with the full spec re-sent every

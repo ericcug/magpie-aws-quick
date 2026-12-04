@@ -252,9 +252,10 @@ magpie login aws-quick              # 按提示选择登录方式
 - **握手**：`session_connect` 带连接身份（`ff()`）与特性位（`pf()`），随后立即
   发 `federate_status`，再发 `ping`。
 - **`user_message`**：带上官方字段 `send_origin`、`had_physical_input`、
-  `auto_routing`、`pre_approved_tools`、`preload_skills`（开启时还有
-  `project_context`）。**不再发 `system_prompt`**——调用方指令走 `custom_prompt`，
-  与 App 一致。
+  `auto_routing`、`pre_approved_tools`、`preload_skills`、`incognito: true`
+  （所有 relay 轮次都是隐私会话：不读写长期记忆/知识图谱，也不出现在最近会话里）
+  以及开启时的 `project_context`。**不再发 `system_prompt`**——调用方指令走
+  `custom_prompt`，与 App 一致。
 - **附件**：条目带 `path`/`attachmentId`/`contentSha256`；一旦有 out-of-band 引用
   就丢掉内联 base64（App 的 `oYe`）。
 - **帧预算**：`lib/official.mjs` 移植了 App 的 `assessPayload`（48KB 软）、
@@ -301,7 +302,10 @@ magpie login aws-quick              # 按提示选择登录方式
   标准 `tool_calls` 返回（旧的 `<tool_call>` 措辞在 smart 上会被当成提示词注入
   拒绝；JSON 形式在 fast、balanced、smart 上都实测成功）。`toolConvention: 'tag'`
   可回退到旧的 `<tool_call>{json}</tool_call>` 约定；`tool` 角色的结果渲染为
-  `[tool_result …]` 续接同一 thread。完整的工具说明每个 thread 只发一次，
+  `[tool_result …]` 续接同一 thread。两种解析器都只接受已声明的工具名（大小写
+  不敏感）、忽略 Markdown 围栏/反引号里的工具调用示例、丢弃模型在调用后伪造的
+  `<tool_result>`；tag 解析器还支持 Anthropic `<function_calls><invoke><parameter>`
+  XML 并按 schema 还原参数类型。完整的工具说明每个 thread 只发一次，
   复用 thread 的后续轮次只带一段简短提醒：消息里的内容都会留在 Quick 的
   thread 历史里、计入上下文；每隔几轮（`toolSpecReanchorTurns`）会重发一次
   完整规范防止约定淡化。解析出的调用会按声明的 schema 校验，违规项随下一轮

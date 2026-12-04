@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { textOf, modeFor, effortFor, renderTranscript, renderDelta, byteLen, capText, UPSTREAM_TEXT_LIMIT, imagesOf, pickImages, MAX_UPLOAD_IMAGE_BYTES, MAX_UPLOADS, MAX_UPLOAD_TOTAL_BYTES } from '../lib/translate.mjs'
+import { textOf, modeFor, effortFor, renderTranscript, renderDelta, byteLen, capText, capMiddle, UPSTREAM_TEXT_LIMIT, imagesOf, pickImages, MAX_UPLOAD_IMAGE_BYTES, MAX_UPLOADS, MAX_UPLOAD_TOTAL_BYTES } from '../lib/translate.mjs'
 
 test('textOf handles strings, parts arrays, and junk', () => {
   assert.equal(textOf('hi'), 'hi')
@@ -94,6 +94,27 @@ test('capText truncates by bytes with marker and respects budget', () => {
   const cjk = capText('汉'.repeat(5000), 4096)
   assert.ok(byteLen(cjk) <= 4096)
   assert.ok(cjk.includes('truncated'))
+})
+
+test('capText and capMiddle cut on line boundaries when one is nearby', () => {
+  const lines = Array.from({ length: 400 }, (_, i) => `line-${i}-${'x'.repeat(24)}`).join('\n')
+
+  const tailCut = capText(lines, 1200)
+  const tailAt = tailCut.indexOf('\n…[truncated]')
+  assert.ok(tailAt > 0)
+  assert.equal(lines[tailAt], '\n', 'cut lands at a newline, not mid-line')
+  assert.ok(byteLen(tailCut) <= 1200)
+
+  const middleCut = capMiddle(lines, 1600)
+  const marker = '\n…[middle truncated]…\n'
+  const markerAt = middleCut.indexOf(marker)
+  assert.ok(markerAt > 0)
+  const head = middleCut.slice(0, markerAt)
+  const tail = middleCut.slice(markerAt + marker.length)
+  assert.equal(lines[head.length], '\n', 'head stops at a line boundary')
+  const tailStart = lines.length - tail.length
+  assert.equal(lines[tailStart - 1], '\n', 'tail starts after a newline')
+  assert.ok(byteLen(middleCut) <= 1600)
 })
 
 test('renderTranscript keeps the opening user message, drops the middle, keeps final user turn', () => {
