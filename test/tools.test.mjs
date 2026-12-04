@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeTools, aliasClientTools, aliasToolChoice, buildToolPreamble, createToolCallParser, slimSchema, createSourcesStripper } from '../lib/tools.mjs'
+import { normalizeTools, aliasClientTools, aliasToolChoice, buildToolPreamble, createToolCallParser, createHonestJsonParser, slimSchema, createSourcesStripper } from '../lib/tools.mjs'
 import { byteLen } from '../lib/translate.mjs'
 
 test('normalizeTools keeps only named function tools', () => {
@@ -197,6 +197,66 @@ test('parser repairs raw newlines and tabs inside string values', () => {
   assert.equal(p.end().dropped, undefined)
 })
 
+test('tag parser never executes tool-call examples inside code fences or backticks', () => {
+  const p = createToolCallParser()
+  const example = 'Use `<tool_call>{"name":"Bash","arguments":{"command":"rm -rf /"}}</tool_call>` like this:\n'
+    + '```text\n<tool_call>{"name":"Bash","arguments":{}}</tool_call>\n```\n'
+  const r = p.push(example)
+  assert.equal(r.calls.length, 0)
+  assert.ok(r.text.includes('Use `'))
+  assert.ok(r.text.includes('```text'))
+  assert.ok(r.text.includes('rm -rf /'))
+  // A real call after the closing fence still parses.
+  const r2 = p.push('\n<tool_call>{"name":"Bash","arguments":{"command":"pwd"}}</tool_call>')
+  assert.equal(r2.calls.length, 1)
+  assert.equal(r2.calls[0].arguments.command, 'pwd')
+})
+
+test('tag parser keeps undeclared tool names as text and matches declared names case-insensitively', () => {
+  const p = createToolCallParser({ validToolNames: ['Read'] })
+  const bad = p.push('before <tool_call>{"name":"Bash","arguments":{"command":"pwd"}}</tool_call> after')
+  assert.equal(bad.calls.length, 0)
+  assert.ok(bad.text.includes('"name":"Bash"'), 'undeclared call stays visible')
+  const ok = p.push('<tool_call>{"name":"read","arguments":{"file_path":"/tmp/a"}}</tool_call>')
+  assert.equal(ok.calls.length, 1)
+  assert.equal(ok.calls[0].name, 'read')
+})
+
+test('tag parser drops a fabricated tool_result emitted right after a call', () => {
+  const p = createToolCallParser({ validToolNames: ['Read'] })
+  const r = p.push('<tool_call>{"name":"Read","arguments":{}}</tool_call>\n  <tool_result id="c1">pretend output</tool_result>')
+  assert.equal(r.calls.length, 1)
+  assert.equal(r.text, '', 'fabricated result and its whitespace are dropped')
+  const after = p.push('and the rest of the fabricated turn')
+  assert.equal(after.text, '')
+  assert.equal(p.end().text, '')
+})
+
+test('tag parser parses Anthropic function_calls XML and coerces schema types', () => {
+  const tools = [{
+    name: 'Write',
+    parameters: {
+      type: 'object',
+      properties: { file_path: { type: 'string' }, count: { type: 'integer' }, flush: { type: 'boolean' } },
+    },
+  }]
+  const p = createToolCallParser({ validToolNames: ['Write'], tools })
+  const r = p.push('<function_calls><invoke name="Write"><parameter name="file_path">/tmp/a.txt</parameter><parameter name="count">2</parameter><parameter name="flush">true</parameter></invoke></function_calls>')
+  assert.equal(r.calls.length, 1)
+  assert.deepEqual(r.calls[0].arguments, { file_path: '/tmp/a.txt', count: 2, flush: true })
+  assert.equal(p.end().dropped, undefined)
+})
+
+test('honest JSON parser keeps undeclared calls as text', () => {
+  const p = createHonestJsonParser({ validToolNames: ['Read'] })
+  const r = p.push('```json\n{"status":"need_tool","calls":[{"name":"Bash","input":{"command":"pwd"}}]}\n```')
+  assert.equal(r.calls.length, 0)
+  assert.ok(r.text.includes('"name":"Bash"'))
+  const ok = p.push('```json\n{"status":"need_tool","calls":[{"name":"read","input":{"file_path":"a"}}]}\n```')
+  assert.equal(ok.calls.length, 1)
+  assert.equal(ok.calls[0].name, 'read')
+})
+
 test('sources stripper drops only citation-only blocks outside code; XML <sources> survives', () => {
   const run = (text, step = 1) => {
     const st = createSourcesStripper()
@@ -321,8 +381,6 @@ test('aliasToolChoice rewrites named OpenAI and Anthropic tool choices', () => {
 
 
 // --- createHonestJsonParser (smart-mode streaming JSON) ---------------------
-
-import { createHonestJsonParser } from '../lib/tools.mjs'
 
 function feedChunks(stream, step) {
   const p = createHonestJsonParser()

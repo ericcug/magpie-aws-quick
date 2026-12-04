@@ -2695,6 +2695,7 @@ test('user_message carries official S7t parity fields and no system_prompt', asy
   assert.equal(p.auto_routing, false)
   assert.deepEqual(p.pre_approved_tools, [])
   assert.deepEqual(p.preload_skills, [])
+  assert.equal(p.incognito, true)
   assert.equal(p.system_prompt, undefined)
 })
 
