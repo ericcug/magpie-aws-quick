@@ -2497,7 +2497,7 @@ test('dynamic budget: 60KB preferences are capped at the budget with a note; the
 })
 
 test('rule 4 (no connected device) rides the honest prompt on direct backends only', async () => {
-  const RULE4 = '4. My files live only on my machine.'
+  const RULE4 = '4. My files, apps and shell live on my machine'
   // direct backend + tools → present
   {
     const f = await startFakeQuick({ script: smallAnswerScript })
@@ -2631,6 +2631,87 @@ test('thread reuse survives the client echoing an adapter [quick] note inside as
     const ids = f.state.userMessages.map((m) => m.payload.thread_id)
     assert.equal(ids[1], ids[0], 'turn 2 reuses turn 1\'s thread despite the echoed note')
     assert.ok(!full2.includes('64KB'), 'the clip note does not repeat on the reused thread')
+  } finally {
+    await f.close()
+  }
+})
+
+test('a <tool_call> the model writes in JSON mode becomes our call, and the thread survives it (#41)', async () => {
+  const f = await startFakeQuick({
+    script: () => {
+      const reply = 'Reading now.\n<tool_call>{"name":"Read","arguments":{"file_path":"/tmp/a"}}</tool_call>'
+      return [{ type: 'text_delta', payload: { delta: reply } }, { type: 'message_complete', payload: { text: reply } }]
+    },
+  })
+  try {
+    const sessions = createSessionStore()
+    const opts = { identity: 'json-tag-leak-acct', log: () => {} } // json convention (default)
+    const mgr = fakeMgr(f)
+    const tool = fnTool('Read')
+    const msgs1 = [{ role: 'user', content: 'read /tmp/a' }]
+    const r1 = await handleChatCompletions({
+      body: { model: 'fast', stream: false, tools: [tool], messages: msgs1 },
+      outpostMgr: mgr, sessions, options: opts,
+    })
+    assert.equal(r1.status, 200)
+    const msg = (await r1.json()).choices[0].message
+    assert.equal(msg.tool_calls?.length, 1, 'the tag is surfaced as a call')
+    assert.match(msg.tool_calls[0].id, /^call_[0-9a-f]{24}$/, 'the id is ours, not the gateway text-call id')
+    assert.equal(msg.tool_calls[0].function.name, 'Read')
+    assert.equal(msg.content.trim(), 'Reading now.', 'the block never reaches the client as text')
+
+    const msgs2 = [
+      ...msgs1,
+      { role: 'assistant', content: msg.content, tool_calls: msg.tool_calls },
+      { role: 'tool', tool_call_id: msg.tool_calls[0].id, content: 'file body' },
+    ]
+    const r2 = await handleChatCompletions({
+      body: { model: 'fast', stream: false, tools: [tool], messages: msgs2 },
+      outpostMgr: mgr, sessions, options: opts,
+    })
+    assert.equal(r2.status, 200)
+    await r2.json()
+    const ids = f.state.userMessages.map((m) => m.payload.thread_id)
+    assert.equal(ids.length, 2)
+    assert.equal(ids[1], ids[0], 'the answering turn reuses the same Quick thread')
+  } finally {
+    await f.close()
+  }
+})
+
+test('the 64KB note does not replay when the same chat loses its thread (#43)', async () => {
+  const f = await startFakeQuick({ script: smallAnswerScript })
+  try {
+    const sessions = createSessionStore()
+    const opts = { toolConvention: 'tag', identity: 'clip-once-acct', sessionKey: 'chat-1', log: () => {} }
+    const mgr = fakeMgr(f)
+    const sys = bigSystemPrompt(70)
+    const msgs1 = [{ role: 'system', content: sys }, { role: 'user', content: 'hi' }]
+    const r1 = await handleChatCompletions({
+      body: { model: 'fast', stream: true, messages: msgs1 },
+      outpostMgr: mgr, sessions, options: opts,
+    })
+    const ev1 = await readSse(r1)
+    const full1 = ev1.filter((e) => e.choices?.[0]?.delta?.content).map((c) => c.choices[0].delta.content).join('')
+    assert.ok(full1.includes('64KB'), 'first turn warns once')
+
+    // The client rewrote its history (compaction/rewind): no positional match,
+    // and nothing follows the last assistant message either, so the session
+    // fallback has no delta to append and turn 2 starts a fresh thread.
+    const msgs2 = [
+      { role: 'system', content: sys },
+      { role: 'user', content: 'hi there' }, // client-edited first turn: no prefix match
+      { role: 'assistant', content: 'answer.' },
+    ]
+    const r2 = await handleChatCompletions({
+      body: { model: 'fast', stream: true, messages: msgs2 },
+      outpostMgr: mgr, sessions, options: opts,
+    })
+    const ev2 = await readSse(r2)
+    const full2 = ev2.filter((e) => e.choices?.[0]?.delta?.content).map((c) => c.choices[0].delta.content).join('')
+    const ids = f.state.userMessages.map((m) => m.payload.thread_id)
+    assert.notEqual(ids[1], ids[0], 'turn 2 is a fresh thread')
+    assert.ok(!full2.includes('64KB'), 'the note does not replay in the same chat')
   } finally {
     await f.close()
   }

@@ -34,7 +34,11 @@ test('canonMessage tolerates assistant tool_calls and tool results', () => {
   const a = canonMessage({ role: 'assistant', content: 'x', tool_calls: [{ id: 'c1', function: { name: 'f', arguments: '{"a":1}' } }] })
   const b = canonMessage({ role: 'assistant', content: 'x', tool_calls: [{ id: 'c1', function: { name: 'f', arguments: '{"a":2}' } }] })
   assert.equal(a, b) // arguments don't affect identity
-  assert.ok(canonMessage({ role: 'tool', tool_call_id: 'c', content: 'r' }).startsWith('tool|c|'))
+  // the tool_call_id is transport state, not identity (#41)
+  assert.equal(
+    canonMessage({ role: 'tool', tool_call_id: 'c', content: 'r' }),
+    canonMessage({ role: 'tool', tool_call_id: 'call_text_1', content: 'r' }),
+  )
 })
 
 test('findContinuation matches an extended conversation', () => {
@@ -205,4 +209,45 @@ test('canonMessage strips adapter [quick] notes from assistant text only (#41)',
     'same with tool_calls present',
   )
   assert.notEqual(canonMessage({ role: 'user', content: '> [quick] x' }), canonMessage({ role: 'user', content: '' }), 'user messages are NOT stripped')
+})
+
+test('a gateway-rewritten tool-call id (call_text_N) still reuses the thread (#41)', () => {
+  const store = createSessionStore()
+  const scope41 = sessionScope('acct', 'balanced', 'system', null)
+  const first = [{ role: 'user', content: 'hi' }]
+  const reply = replyMessage('', [{ id: 'call_original', name: 'Read', arguments: '{}' }])
+  const h = chainHashes(scope41, first)
+  store.set(extendHash(h[h.length - 1], reply), { threadId: 'thread-1', callIds: ['call_original'] })
+  const next = (id) => [
+    ...first,
+    { role: 'assistant', content: '', tool_calls: [{ id, type: 'function', function: { name: 'Read', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: id, content: 'ok' },
+  ]
+  const rewritten = next('call_text_1')
+  const hit = findContinuation(store, chainHashes(scope41, rewritten), rewritten)
+  assert.ok(hit, 'the gateway id continues the same thread')
+  assert.equal(hit.entry.threadId, 'thread-1')
+  // findContinuation claims the entry; put it back to check the other spelling.
+  store.set(extendHash(h[h.length - 1], reply), { threadId: 'thread-1', callIds: ['call_original'] })
+  const same = next('call_original')
+  assert.ok(findContinuation(store, chainHashes(scope41, same), same), 'our own id continues the thread')
+})
+
+test('a call block echoed as text hashes like the call it became (#41)', () => {
+  const asText = canonMessage({
+    role: 'assistant',
+    content: 'Checking.\n\n<tool_call>{"name":"Read","arguments":{"file_path":"/a"}}</tool_call>',
+  })
+  const asCall = canonMessage({
+    role: 'assistant',
+    content: 'Checking.',
+    tool_calls: [{ id: 'call_text_9', function: { name: 'Read', arguments: '{"file_path":"/a"}' } }],
+  })
+  assert.equal(asText, asCall)
+  const fenced = canonMessage({
+    role: 'assistant',
+    content: 'Sure.\n```json\n{"status":"need_tool","calls":[{"name":"Read","input":{"file_path":"/a"}}]}\n```',
+    tool_calls: [{ id: 'call_x', function: { name: 'Read', arguments: '{}' } }],
+  })
+  assert.equal(fenced, canonMessage({ role: 'assistant', content: 'Sure.', tool_calls: [{ id: 'call_y', function: { name: 'Read', arguments: '{}' } }] }))
 })
