@@ -2716,3 +2716,66 @@ test('the 64KB note does not replay when the same chat loses its thread (#43)', 
     await f.close()
   }
 })
+
+test('direct-backend no-tools prompt says so plainly; JSON mode points at the client tools (#44)', async () => {
+  // no tools → no client tools exist, so the prompt must not reference them
+  {
+    const f = await startFakeQuick({ script: smallAnswerScript })
+    try {
+      const res = await handleChatCompletions({
+        body: { model: 'fast', stream: false, messages: [{ role: 'user', content: 'hi' }] },
+        outpostMgr: directMgr(f),
+        sessions: createSessionStore(),
+        options: { identity: 'cp-notools-acct', log: () => {} },
+      })
+      await res.json()
+      const cp = f.state.userMessages.at(-1).payload.custom_prompt ?? ''
+      assert.ok(cp.includes('say so plainly rather than attempting them'), 'no-tools prompt keeps the plain refusal wording')
+      assert.ok(!cp.includes('use the client tools listed in the message'), 'no client tools exist to point at')
+    } finally {
+      await f.close()
+    }
+  }
+  // JSON mode with tools → the PR wording points at the client tools
+  {
+    const f = await startFakeQuick({ script: smallAnswerScript })
+    try {
+      const res = await handleChatCompletions({
+        body: { model: 'fast', stream: false, tools: [fnTool('Read')], messages: [{ role: 'user', content: 'hi' }] },
+        outpostMgr: directMgr(f),
+        sessions: createSessionStore(),
+        options: { identity: 'cp-json-acct', log: () => {} },
+      })
+      await res.json()
+      const cp = f.state.userMessages.at(-1).payload.custom_prompt ?? ''
+      assert.ok(cp.includes('use the client tools listed in the message instead of declining'), 'jsonMode points at the client tools')
+    } finally {
+      await f.close()
+    }
+  }
+})
+
+test('session-key fallback rejects gateway call_text_N results the entry never made (#41)', async () => {
+  // Subagents share the session key; accepting any call_text_N would let one
+  // subagent's results land on the parent's (or a sibling's) thread.
+  const sessions = createSessionStore()
+  const tools = [fnTool('Read')]
+  const call = (messages) => handleChatCompletions({
+    body: { model: 'fast', messages, tools },
+    outpostMgr: fakeMgr(fake),
+    sessions,
+    options: { toolConvention: 'tag', identity: 'sub-gw-acct', sessionKey: 'cc-session-gw', log: () => {} },
+  })
+  // sibling subagent B answers last, so it owns the session-key entry
+  await (await call([{ role: 'user', content: 'agent A: read a.py' }])).json()
+  await (await call([{ role: 'user', content: 'agent B: read b.py' }])).json()
+  const before = fake.state.userMessages.length
+  const r = await call([
+    { role: 'user', content: 'agent A: read a.py (rewritten)' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'call_text_1', type: 'function', function: { name: 'Read', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'call_text_1', content: 'def parse_csv(): ...' },
+  ])
+  await r.json()
+  const [tB, tA2] = [fake.state.userMessages[before - 1], fake.state.userMessages[before]]
+  assert.notEqual(tA2.threadId, tB.threadId, 'a gateway text-call id must not splice into the sibling thread')
+})

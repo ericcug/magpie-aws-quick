@@ -613,3 +613,32 @@ test('json-mode parser leaves prose and doc examples alone', () => {
   assert.equal(knownCalls.length, 1, 'a known tool in a bare JSON block is a call')
   assert.equal(knownText + st.text, '')
 })
+
+test('json-mode parser leaves tool-call shapes inside a code fence as text (#43)', () => {
+  const feed = (p, s) => {
+    let text = ''
+    const calls = []
+    for (const chunk of s.match(/[\s\S]{1,5}/g) ?? []) { const r = p.push(chunk); text += r.text; calls.push(...r.calls) }
+    const t = p.end(); text += t.text; calls.push(...t.calls)
+    return { text, calls, dropped: t.dropped }
+  }
+  // a <tool_call> example inside an ```xml fence must not parse
+  const xml = 'Here is how it looks:\n```xml\n<tool_call>{"name":"Read","arguments":{"file_path":"/a"}}</tool_call>\n```\nDone.'
+  const r1 = feed(createHonestJsonParser(), xml)
+  assert.equal(r1.calls.length, 0, 'no call inside a code fence')
+  assert.equal(r1.text, xml, 'the example streams out verbatim')
+  assert.equal(r1.dropped, undefined)
+
+  // an inline need_tool object inside a ```js fence must not parse either
+  const js = 'Example:\n```js\nconst x = {"status":"need_tool","calls":[{"name":"Bash","input":{"command":"ls"}}]}\n```\nEnd.'
+  const r2 = feed(createHonestJsonParser(), js)
+  assert.equal(r2.calls.length, 0)
+  assert.equal(r2.text, js)
+  assert.equal(r2.dropped, undefined)
+
+  // outside a fence the same shapes still parse (regression guard)
+  const out = 'Reading.\n<tool_call>{"name":"Read","arguments":{"file_path":"/a"}}</tool_call>'
+  const r3 = feed(createHonestJsonParser(), out)
+  assert.equal(r3.calls.length, 1)
+  assert.equal(r3.calls[0].name, 'Read')
+})
