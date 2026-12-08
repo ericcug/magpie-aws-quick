@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeTools, aliasClientTools, aliasToolChoice, buildToolPreamble, createToolCallParser, slimSchema, createSourcesStripper } from '../lib/tools.mjs'
+import { normalizeTools, aliasClientTools, aliasToolChoice, buildToolPreamble, createToolCallParser, slimSchema, createSourcesStripper, rewriteMessagesForHonestJson } from '../lib/tools.mjs'
 import { byteLen } from '../lib/translate.mjs'
 
 test('normalizeTools keeps only named function tools', () => {
@@ -641,4 +641,70 @@ test('json-mode parser leaves tool-call shapes inside a code fence as text (#43)
   const r3 = feed(createHonestJsonParser(), out)
   assert.equal(r3.calls.length, 1)
   assert.equal(r3.calls[0].name, 'Read')
+})
+
+test('system-reminder with a task-notification renders as a background-task report (#47)', () => {
+  const n = {
+    role: 'user',
+    content: '<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification><status>completed</status><result>REPORT</result></task-notification>\n</system-reminder>',
+  }
+  const out = rewriteMessagesForHonestJson([n], [n], (x) => x)
+  const content = out[0].content
+  assert.equal(typeof content, 'string')
+  assert.ok(content.includes('Local CLI output for background task (completed):'), 'trusted tool-result wording')
+  assert.ok(content.includes('REPORT'), 'the report body survives')
+  assert.ok(!content.includes('system-reminder'), 'no reminder tag remains')
+  assert.ok(!content.includes('task-notification'), 'no notification tag remains')
+  assert.ok(!content.includes('SYSTEM NOTIFICATION'), 'the banner is dropped')
+})
+
+test('task-notification with id, summary and result renders all fields in order (#47)', () => {
+  const n = {
+    role: 'user',
+    content: '<system-reminder><task-notification><task-id>agent_abc123</task-id><status>completed</status><summary>SHORT</summary><result>LONG</result></task-notification></system-reminder>',
+  }
+  const content = rewriteMessagesForHonestJson([n], [n], (x) => x)[0].content
+  assert.ok(content.includes('background task agent_abc123 (completed):'), 'id and status in the heading')
+  assert.ok(content.includes('SHORT'), 'summary present')
+  assert.ok(content.includes('LONG'), 'result present')
+  assert.ok(content.indexOf('SHORT') < content.indexOf('LONG'), 'summary before result')
+})
+
+test('two task-notifications in one reminder both render, in order (#47)', () => {
+  const n = {
+    role: 'user',
+    content: '<system-reminder><task-notification><result>FIRST</result></task-notification><task-notification><result>SECOND</result></task-notification></system-reminder>',
+  }
+  const content = rewriteMessagesForHonestJson([n], [n], (x) => x)[0].content
+  assert.ok(content.includes('FIRST') && content.includes('SECOND'), 'both render')
+  assert.ok(content.indexOf('FIRST') < content.indexOf('SECOND'), 'in order')
+})
+
+test('reminder without a notification still strips; normal text survives (#47 regression)', () => {
+  const n = { role: 'user', content: '<system-reminder>noise</system-reminder>hi' }
+  const content = rewriteMessagesForHonestJson([n], [n], (x) => x)[0].content
+  assert.equal(content, 'hi')
+})
+
+test('array content text parts render task-notifications the same way (#47)', () => {
+  const n = {
+    role: 'user',
+    content: [{ type: 'text', text: '<system-reminder><task-notification><status>completed</status><result>REPORT</result></task-notification></system-reminder>' }],
+  }
+  const out = rewriteMessagesForHonestJson([n], [n], (x) => x)
+  const part = Array.isArray(out[0].content) ? out[0].content[0].text : out[0].content
+  assert.ok(part.includes('Local CLI output for background task (completed):'))
+  assert.ok(part.includes('REPORT'))
+})
+
+test('an overlong task-notification result is capped at 12000 chars (#47)', () => {
+  const big = 'R'.repeat(13000)
+  const n = {
+    role: 'user',
+    content: `<system-reminder><task-notification><result>${big}</result></task-notification></system-reminder>`,
+  }
+  const content = rewriteMessagesForHonestJson([n], [n], (x) => x)[0].content
+  const body = content.split('\n```\n')[1] ?? ''
+  assert.ok(!content.includes('R'.repeat(12001)), 'capped at 12000 chars')
+  assert.ok(content.includes('R'.repeat(12000)), 'the first 12000 survive')
 })
