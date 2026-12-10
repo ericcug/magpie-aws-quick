@@ -37,6 +37,8 @@ Gemini CLI、OpenCode、pi 等。可以用浏览器登录（OAuth），也可以
 - **可选 Opus 5.5 任务通道。** `opus55` 通过 Quick 的 `task_stream` 作用域
   （`thread_id = scheduled-<anchor>--<suffix>`）路由，使用每账号一个 scheduled 锚点 agent，试用账号
   当前会路由到 Opus 5.5。仅支持 OAuth；锚点或路由不可用时回退到 `smart`。
+- **模型名跟随真实路由。** Quick 每轮返回 `resolved_model_id`；插件把最新值写入 magpie 的
+  `modelNames`（如 `Quick Smart · Opus 5.5`），magpie 会实时读取该设置，模型选择器无需重启即可更新。
 - **增量哈希链会话复用。** Quick 在服务端按 thread 保存历史，客户端却每次重发完整记录。插件对消息
   列表计算规范化哈希链，辅以 fuzzy 锚点和 session-key 兜底，精确定位续接点，复用的 thread 只发送新增
   消息。跨账号切换、历史被改写时会安全地回退到新 thread。见[会话复用](#会话复用thread-reuse)。
@@ -259,6 +261,9 @@ magpie login aws-quick              # 按提示选择登录方式
   使用一次性 incognito thread。
 - `taskLaneAnchorName` / `taskLaneAnchorPrompt`：覆盖每账号 scheduled 锚点 agent 的
   名称 / `prompt_override`。
+- `observedModelNames`（默认 `true`）：把最近观测到的 `resolved_model_id` 写入 magpie 的
+  `modelNames`，让选择器显示 `Quick Smart · Opus 5.5`。magpie 实时读取该设置，无需重启；
+  `false` 则不修改模型名。你自己用 `magpie model name` 设置的名字不会被覆盖，可用 `--reset` 清除。
 
 ### 官方客户端转换对齐
 
@@ -307,6 +312,9 @@ magpie login aws-quick              # 按提示选择登录方式
   `scheduled` 锚点 agent；`task_stream` 是否路由到 Opus 5.5 由 Quick 决定，可能变化。
   过期任务通道 thread 不会自动清理——`lib/qbs.mjs` 提供了软删除/purge 辅助函数，但插件
   没有运行定时清扫，重度使用会累积云端历史。
+- **观测到的模型名只是快照，不是模型目录。** `resolved_model_id` 要跑完一轮才有；magpie 的
+  `modelNames` 是按 provider/model 全局保存的——多账号时显示名跟随最近一次观测，套餐/路由
+  变化后可能慢一轮。
 - **用量超限转为 429，并快速故障转移。** Quick 同时执行滚动 session
   桶（每个时间窗内的代理运行分钟数）和月度桶。账号用尽时，运行时有时
   不报错，而是返回一条完整内容只有"You've reached your usage limit…"

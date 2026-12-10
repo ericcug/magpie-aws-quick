@@ -46,6 +46,9 @@
  *                false = one-shot incognito threads)
  *   taskLaneAnchorName scheduled anchor agent name (default magpie-opus-anchor)
  *   taskLaneAnchorPrompt optional prompt_override for the anchor agent
+ *   observedModelNames mirror the last observed resolved_model_id into magpie's
+ *                modelNames so the picker shows e.g. "Quick Smart · Opus 5.5"
+ *                (default true; false = leave model names alone)
  *   stableDeviceId direct sessions send a stable per-account device id as outpostId, like the desktop (default true; false = empty)
  *   officialProjectInstructions carry CLAUDE.md/AGENTS.md as the structured
  *                        project_context.instructions field (official shape).
@@ -76,6 +79,7 @@ import {
 } from './lib/oauth.mjs'
 import { createCredManBackend, loadCredManSession, credManDeviceId } from './lib/credman.mjs'
 import { quickUsage } from './lib/usage.mjs'
+import { createObservedModelStore, applyModelNames, observedDisplayName } from './lib/observed-models.mjs'
 
 const PROVIDER = 'aws-quick'
 // Requests never reach this address: the loader's fetch intercepts them.
@@ -190,6 +194,27 @@ export const AwsQuickAuthPlugin = async (_input, options) => {
   const opts = options && typeof options === 'object' ? options : {}
   const outpostMgr = createOutpostManager(opts)
   const sessions = makeSessions(opts)
+  // Last observed real model per account+mode, mirrored into magpie's
+  // `modelNames` so the picker shows e.g. "Quick Smart · Opus 5.5". Magpie
+  // reads settings.json live, so this updates without a restart.
+  const observed = createObservedModelStore({ dir: opts.sessionDir || defaultStoreDir() })
+  // Only write magpie's settings when this plugin is actually running inside
+  // magpie's plugin host (OpenCode alone has no modelNames store).
+  const inMagpie = Boolean(process.env.MAGPIE_ADDR || process.env.MAGPIE_EXE || process.env.MAGPIE_CONFIG_DIR)
+  const observedNamesOn = inMagpie && !(opts.observedModelNames === false || opts.observedModelNames === 'false')
+  const applyObservedNames = () => {
+    if (!observedNamesOn) return
+    const updates = {}
+    for (const [mode, model] of observed.latestAll()) {
+      updates[`${PROVIDER}/${mode}`] = observedDisplayName(mode, model)
+    }
+    if (!Object.keys(updates).length) return
+    applyModelNames(updates, { owned: observed.applied(), onApplied: (key, name) => observed.setApplied(key, name) })
+  }
+  const onObservedModel = (account, mode, model) => {
+    if (!observed.record(account, mode, model)) return
+    try { applyObservedNames() } catch { /* display names are best effort */ }
+  }
   // The account's backend by sign-in method: OAuth and Credential Manager chat
   // over the stored token directly (no outpost; OAuth rotates its refresh
   // token in the session file, Credential Manager writes refreshed tokens
@@ -413,7 +438,7 @@ export const AwsQuickAuthPlugin = async (_input, options) => {
         const auth = await getAuth()
         const b = backendFor(auth)
         if (!b) return {}
-        return { baseURL: BASE, apiKey: b.apiKey, fetch: makeFetch(b.mgr, { ...opts, identityKey: b.key }, sessions) }
+        return { baseURL: BASE, apiKey: b.apiKey, fetch: makeFetch(b.mgr, { ...opts, identityKey: b.key, onObservedModel }, sessions) }
       },
       // magpie's own hook (OpenCode ignores it): agent-hour quota for the
       // account card and Usage page.

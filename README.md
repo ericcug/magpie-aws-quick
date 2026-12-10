@@ -46,6 +46,10 @@ reuse the Quick desktop app's login.
   per-account scheduled anchor agent, which trial plans currently serve with
   Opus 5.5. OAuth only; falls back to `smart` when the anchor or route is
   unavailable.
+- **Model names follow the real route.** Quick reports `resolved_model_id`
+  per turn; the plugin mirrors the newest value into magpie's `modelNames`
+  (`Quick Smart · Opus 5.5`) and magpie reads that setting live, so the model
+  picker updates without restarting magpie.
 - **Incremental hash-chain thread reuse.** Quick keeps history server-side
   per thread, while clients resend the whole transcript on every request.
   A canonical hash chain over the message list, plus fuzzy anchors and a
@@ -320,6 +324,11 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{�
   `false` makes each turn a one-shot incognito thread.
 - `taskLaneAnchorName` / `taskLaneAnchorPrompt`: override the per-account
   scheduled anchor's name / `prompt_override`.
+- `observedModelNames` (default `true`): mirror the last observed
+  `resolved_model_id` into magpie's `modelNames` so the picker shows
+  `Quick Smart · Opus 5.5`. Magpie reads that setting live — no restart is
+  needed. `false` leaves model names alone. A name you set yourself with
+  `magpie model name` is never overwritten; reset it with `--reset`.
 
 ### Official-client conversion parity
 
@@ -379,6 +388,10 @@ browser or in a private/incognito window, without signing out of the others.
   task-lane threads is not scheduled automatically — the `lib/qbs.mjs`
   soft-delete/purge helpers exist but the plugin does not run a sweeper, so
   cloud history can accumulate if you use the lane heavily.
+- **Observed model names are a snapshot, not a catalog.** `resolved_model_id`
+  only exists after a turn, and magpie's `modelNames` is global per
+  provider/model — with several accounts the label follows the most recent
+  observation. The name can lag one turn behind a plan/routing change.
 - **Usage limits become 429s, with fast failover.** Quick enforces a rolling
   session bucket (minutes of agent time per window) plus a monthly bucket.
   When an account runs out, the runtime sometimes answers with a NORMAL
