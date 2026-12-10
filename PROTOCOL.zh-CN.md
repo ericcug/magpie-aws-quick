@@ -170,6 +170,17 @@ inner JSON 顶层字段：`type`、`payload`、`message_id`、`thread_id`、
 | `keepalive` | `{"type":"keepalive","ts":…}` |
 | `error` / `guardrail_blocked` / `stream_truncated` / `turn_aborted` | 异常 |
 
+下行大事件可能先拆成 `_chunked_frame` 分片再传内层 JSON：
+
+```json
+{ "type": "_chunked_frame", "chunk_id": "<id>", "chunk_index": 0,
+  "total_chunks": 2, "data": "<JSON 字符串的前半段>" }
+```
+
+分片可能乱序、重复下标、多个 `chunk_id` 交错。`lib/chunked.mjs` 按 `chunk_id`
+缓冲，凑齐所有下标后解析并派发；有上限（总 16 MiB、512 片、16 组、60 秒 TTL），
+避免异常上游无限占用内存。
+
 ### 4.4 Turn 结束判定（实测）
 
 **没有 `turn_completed` 下行事件**（那是 REST session-store 里的持久化事件类型）。
@@ -252,6 +263,19 @@ OpenAI `tool_calls`。
 （Bearer id_token；请求体不能为空），返回
 `entitlements[{unitType, numMinsAvailable, numMinsProvisioned, overageAllowed, rateLimitStatus, …}]`
 和 `subscriptionMetadata{subscriptionType, freeTrialMetadata{status, expiryDate}}`。
+
+### 4.9 任务通道 / `task_stream` 作用域（实测结构）
+
+Quick 按 thread 作用域路由：普通 `thread_id` 是 `user-conversation`；
+`thread_id = scheduled-<agentId>--<suffix>` 是 `task_stream`，试用账号当前在
+`agent_mode:"smart"` 下路由到 `us.anthropic.claude-opus-5-5`。该通道需要每账号一个
+可见的 `scheduled` 锚点 agent，经 `qbs-event` → `api/ws-rpc` 帧
+（`get_agent_configs`、`create_agent`、`update_agent_config`）管理。上游要求的锚点：
+`type:"scheduled"`、`visible:true`、`enabled:true`、`use_memory:false`、
+`tool_policy.default:"deny"`、`skill_mode:"none"`，且 `prompt_override` 匹配；锚点不可见
+会报 "This scheduled task no longer exists"。thread 退役用
+`DELETE store/sessions/<id>` 和 `POST store/sessions/purge {"max_age_days":0}`——后者是
+账号级操作。
 
 ## 5. agent_mode → 实际模型
 

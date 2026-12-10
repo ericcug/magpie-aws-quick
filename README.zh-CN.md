@@ -31,6 +31,12 @@ Gemini CLI、OpenCode、pi 等。可以用浏览器登录（OAuth），也可以
 - **流式协议翻译。** 解码 Quick 下行的 AWS event-stream 帧（`text_delta`、`thinking_delta`、
   `turn_usage`、`message_complete` 及工具事件），实时转成 OpenAI SSE 的 `content`、
   `reasoning_content`、`tool_calls` 和 `usage`，不缓冲整段回复。回合结束的判定与桌面端渲染层一致。
+  下行大事件被拆成 `_chunked_frame` 分片时，会在路由前重组（按分片数、总字节和组 TTL 设上限）。
+- **语言保真。** 用户用中文、日文或韩文时，通过 `custom_prompt` 附一条简短提示，让模型用同一种语言
+  思考和回复，并要求工具参数里的文件名、路径、日志和搜索词原样复制。
+- **可选 Opus 5.5 任务通道。** `opus55` 通过 Quick 的 `task_stream` 作用域
+  （`thread_id = scheduled-<anchor>--<suffix>`）路由，使用每账号一个 scheduled 锚点 agent，试用账号
+  当前会路由到 Opus 5.5。仅支持 OAuth；锚点或路由不可用时回退到 `smart`。
 - **增量哈希链会话复用。** Quick 在服务端按 thread 保存历史，客户端却每次重发完整记录。插件对消息
   列表计算规范化哈希链，辅以 fuzzy 锚点和 session-key 兜底，精确定位续接点，复用的 thread 只发送新增
   消息。跨账号切换、历史被改写时会安全地回退到新 thread。见[会话复用](#会话复用thread-reuse)。
@@ -43,7 +49,7 @@ Gemini CLI、OpenCode、pi 等。可以用浏览器登录（OAuth），也可以
 - **感知额度和套餐的路由。** 读取 Quick 的会话和月度用量窗口，把耗尽的窗口连同 `resetsAt` /
   `Retry-After` 报告给 magpie；套餐不含 `advanced` 时降级到 `smart`。上游空回合保持为空，交给
   magpie 重试或切换账号。
-- **无需真实账号的测试。** 230 多个 `node --test` 用例，其中近 80 个在进程内的模拟 Quick
+- **无需真实账号的测试。** 300 多个 `node --test` 用例，其中近 80 个在进程内的模拟 Quick
   WebSocket 服务器上端到端运行，覆盖流式输出、工具调用、会话复用、故障切换、额度和权限审核。
 
 > **推荐客户端：Claude Code 或 pi（pi-agent）。** 插件主要针对这两个客户端开发。在 Claude Code 里，
@@ -143,6 +149,7 @@ Quick 的 `user_message` 用 `agent_mode` 选择档位，服务端再路由到�
 | `balanced` | balanced | （随服务端路由） |
 | `smart` | smart | `us.anthropic.claude-opus-5-5` |
 | `advanced` | advanced | （服务端可能归一到 smart） |
+| `opus55` | smart（任务通道） | `us.anthropic.claude-opus-5-5`（需开启 `taskLane`，仅 OAuth） |
 
 `X-Magpie-Effort` 头（或 body 的 `reasoning_effort`/`thinking_effort`）映射到
 `thinking_effort`：`off/low/medium/high/max`。
@@ -243,6 +250,15 @@ magpie login aws-quick              # 按提示选择登录方式
 - `toolConvention`（默认 `'json'`）：客户端工具呈现给模型的方式——`'json'` 要求
   用 ```json 的 `need_tool` 块（所有模式可用）；`'tag'` 回退到旧的 `<tool_call>`
   文本约定。
+- `languageNote`（默认 `true`）：用户用中文/日文/韩文时，附加"用用户语言回复"的
+  指令；`false` 关闭。
+- `taskLane`（默认 `false`）：暴露可选的 `opus55` 模型，并通过 Quick 的 `task_stream`
+  作用域路由。需要 OAuth 登录（锚点增删改查走 `qbs-event`）；其他后端下 `opus55`
+  回退到 `smart`。
+- `taskLaneStateful`（默认 `true`）：任务通道跨轮保持同一 thread；`false` 时每轮
+  使用一次性 incognito thread。
+- `taskLaneAnchorName` / `taskLaneAnchorPrompt`：覆盖每账号 scheduled 锚点 agent 的
+  名称 / `prompt_override`。
 
 ### 官方客户端转换对齐
 
@@ -287,6 +303,10 @@ magpie login aws-quick              # 按提示选择登录方式
 
 ## 已知限制
 
+- **Opus 5.5 任务通道是实验性的，且仅支持 OAuth。** `opus55` 需要每账号一个可见的
+  `scheduled` 锚点 agent；`task_stream` 是否路由到 Opus 5.5 由 Quick 决定，可能变化。
+  过期任务通道 thread 不会自动清理——`lib/qbs.mjs` 提供了软删除/purge 辅助函数，但插件
+  没有运行定时清扫，重度使用会累积云端历史。
 - **用量超限转为 429，并快速故障转移。** Quick 同时执行滚动 session
   桶（每个时间窗内的代理运行分钟数）和月度桶。账号用尽时，运行时有时
   不报错，而是返回一条完整内容只有"You've reached your usage limit…"

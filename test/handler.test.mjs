@@ -120,6 +120,25 @@ test('system instructions ride in custom_prompt while history renders into text'
   assert.ok(p.text.endsWith('\n\nq2'))
 })
 
+test('custom_prompt carries a language note for CJK input', async () => {
+  await req({ model: 'fast', messages: [{ role: 'user', content: '请帮我修复这个登录问题' }] })
+  const p = fake.state.userMessages.at(-1).payload
+  assert.match(p.custom_prompt, /I write in Chinese/)
+  assert.match(p.custom_prompt, /never translate them/)
+})
+
+test('no language note for English input, and languageNote:false disables it', async () => {
+  await req({ model: 'fast', messages: [{ role: 'user', content: 'please fix this bug' }] })
+  assert.doesNotMatch(fake.state.userMessages.at(-1).payload.custom_prompt, /I write in/)
+
+  await handleChatCompletions({
+    body: { model: 'fast', messages: [{ role: 'user', content: '请帮我修复这个登录问题' }] },
+    outpostMgr,
+    options: { toolConvention: 'tag', identity: 'test-acct', languageNote: false, log: () => {} },
+  })
+  assert.doesNotMatch(fake.state.userMessages.at(-1).payload.custom_prompt, /I write in/)
+})
+
 test('no system_prompt field when the request has no system messages', async () => {
   await req({ model: 'fast', messages: [{ role: 'user', content: 'plain' }] })
   const p = fake.state.userMessages.at(-1).payload

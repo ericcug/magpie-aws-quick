@@ -38,6 +38,14 @@
  *   headerWaitMs  streaming: send headers after this long even before first output (default 10000; 0 = wait for output)
  *   idleTimeoutMs abort a turn with no Quick progress for this long (default 300000; 0 = off); keepalives don't count
  *   showQuickTools surface Quick's own tool_start events as [Quick: name] reasoning lines (default true)
+ *   languageNote add a "reply in the user's language" instruction when the user
+ *                writes Chinese/Japanese/Korean (default true; false = off)
+ *   taskLane     expose the opt-in `opus55` model and route it through Quick's
+ *                task_stream scope (OAuth sessions only; default false)
+ *   taskLaneStateful keep task-lane threads across turns (default true;
+ *                false = one-shot incognito threads)
+ *   taskLaneAnchorName scheduled anchor agent name (default magpie-opus-anchor)
+ *   taskLaneAnchorPrompt optional prompt_override for the anchor agent
  *   stableDeviceId direct sessions send a stable per-account device id as outpostId, like the desktop (default true; false = empty)
  *   officialProjectInstructions carry CLAUDE.md/AGENTS.md as the structured
  *                        project_context.instructions field (official shape).
@@ -61,7 +69,7 @@ import { randomUUID } from 'node:crypto'
 import { createOutpostManager } from './lib/outpost.mjs'
 import { handleChatCompletions, handleModels } from './lib/handler.mjs'
 import { createSessionStore, SESSION_DEFAULTS } from './lib/sessions.mjs'
-import { MODELS } from './lib/translate.mjs'
+import { MODELS, modelsFor } from './lib/translate.mjs'
 import {
   createSessionStore as createOAuthStore, createDirectBackend,
   startOAuthLogin, takeDiscovery, keyForSession, accountIdentity, OAuthError, defaultStoreDir, oauthDeviceId, isDeviceId,
@@ -130,7 +138,7 @@ function makeFetch(outpostMgr, opts, sessions) {
     const url = requestUrl(input)
     const path = url?.pathname ?? ''
     if (/\/models\/?$/.test(path) && (init?.method ?? 'GET').toUpperCase() === 'GET') {
-      return handleModels()
+      return handleModels(opts)
     }
     if (!/\/chat\/completions\/?$/.test(path)) {
       return new Response(JSON.stringify({ error: { message: `aws-quick 插件只支持 chat/completions（收到 ${path}）`, type: 'invalid_request_error' } }), {
@@ -421,7 +429,7 @@ export const AwsQuickAuthPlugin = async (_input, options) => {
       async models(provider, { auth } = {}) {
         if (auth?.type !== 'api' || !auth.key) return provider.models
         const out = {}
-        for (const m of MODELS) out[m.id] = structuredClone(BASE_MODEL)
+        for (const m of modelsFor(opts)) out[m.id] = structuredClone(BASE_MODEL)
         return out
       },
     },

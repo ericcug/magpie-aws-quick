@@ -174,6 +174,20 @@ Observed event types (excerpt):
 | `keepalive` | `{"type":"keepalive","ts":…}` |
 | `error` / `guardrail_blocked` / `stream_truncated` / `turn_aborted` | failures |
 
+Large events can be split into `_chunked_frame` parts before the inner JSON is
+sent:
+
+```json
+{ "type": "_chunked_frame", "chunk_id": "<id>", "chunk_index": 0,
+  "total_chunks": 2, "data": "<first half of the JSON string>" }
+```
+
+Parts may arrive out of order, a duplicate index may be re-sent, and two
+`chunk_id`s can interleave. `lib/chunked.mjs` buffers per `chunk_id` and emits
+the parsed object once every index is present. It is bounded (16 MiB total,
+512 parts, 16 in-flight groups, 60 s TTL) so a broken upstream cannot grow the
+buffer without limit.
+
 ### 4.4 Turn termination (verified)
 
 **There is no `turn_completed` downlink event** (that is a persisted event
@@ -271,6 +285,20 @@ the session; when it is empty, derive it from `ws_host` (`ws://`→`http://`,
 (Bearer id_token; the body must be non-empty) returns
 `entitlements[{unitType, numMinsAvailable, numMinsProvisioned, overageAllowed, rateLimitStatus, …}]`
 and `subscriptionMetadata{subscriptionType, freeTrialMetadata{status, expiryDate}}`.
+
+### 4.9 Task lane / `task_stream` scope (verified shape)
+
+Quick routes by thread scope: a normal `thread_id` is `user-conversation`;
+`thread_id = scheduled-<agentId>--<suffix>` is `task_stream`, which trial
+plans currently serve with `us.anthropic.claude-opus-5-5` under `agent_mode:
+"smart"`. The lane needs one visible `scheduled` anchor agent per account,
+managed over `qbs-event` → `api/ws-rpc` frames (`get_agent_configs`,
+`create_agent`, `update_agent_config`). Anchor requirements observed upstream:
+`type:"scheduled"`, `visible:true`, `enabled:true`, `use_memory:false`,
+`tool_policy.default:"deny"`, `skill_mode:"none"`, and a matching
+`prompt_override`; a non-visible anchor fails with "This scheduled task no
+longer exists". Thread retirement uses `DELETE store/sessions/<id>` and
+`POST store/sessions/purge {"max_age_days":0}` — the latter is account-wide.
 
 ## 5. agent_mode → actual model
 

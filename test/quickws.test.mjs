@@ -127,3 +127,37 @@ test('status events carrying only payload.thread_id reach their own thread, not 
     await f.close()
   }
 })
+
+test('chunked frames are reassembled before routing', async () => {
+  const f = await startFakeQuick({
+    script: (p, { threadId }) => {
+      const out = []
+      let seq = 0
+      for (const ev of defaultScript(p)) {
+        const withTid = { ...ev, thread_id: threadId }
+        const s = JSON.stringify(withTid)
+        const cut = Math.ceil(s.length / 2)
+        out.push({ type: '_chunked_frame', chunk_id: `g${seq}`, chunk_index: 0, total_chunks: 2, data: s.slice(0, cut) })
+        out.push({ type: '_chunked_frame', chunk_id: `g${seq}`, chunk_index: 1, total_chunks: 2, data: s.slice(cut) })
+        seq++
+      }
+      return out
+    },
+  })
+  const socket = socketFor(f)
+  try {
+    await socket.connect()
+    const tid = crypto.randomUUID()
+    let out = ''
+    for await (const e of socket.turn(tid, { text: 'hi', agent_mode: 'fast' })) {
+      if (e.type === 'text_delta') out += e.payload?.delta || ''
+    }
+    assert.equal(out, 'echo:hi')
+    // the final bookkeeping frame may still be in flight when the turn ends
+    await sleep(30)
+    assert.equal(socket.chunks.size, 0)
+  } finally {
+    await socket.close().catch(() => {})
+    await f.close()
+  }
+})

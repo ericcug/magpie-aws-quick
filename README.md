@@ -34,7 +34,18 @@ reuse the Quick desktop app's login.
   frames (`text_delta`, `thinking_delta`, `turn_usage`, `message_complete`,
   tool events) and re-emits them as OpenAI SSE `content`,
   `reasoning_content`, `tool_calls` and `usage`, without buffering the
-  reply. A turn ends on the same rule the desktop renderer uses.
+  reply. A turn ends on the same rule the desktop renderer uses. Large
+  downlink events split into `_chunked_frame` parts are reassembled (bounded
+  by part count, total bytes and group TTL) before routing.
+- **Language fidelity.** When the user writes Chinese, Japanese or Korean,
+  a short `custom_prompt` note keeps the model thinking and replying in that
+  language, while telling it to copy file names, paths, logs and search
+  terms verbatim in tool arguments.
+- **Opt-in Opus 5.5 task lane.** `opus55` routes a turn through Quick's
+  `task_stream` scope (`thread_id = scheduled-<anchor>--<suffix>`) using a
+  per-account scheduled anchor agent, which trial plans currently serve with
+  Opus 5.5. OAuth only; falls back to `smart` when the anchor or route is
+  unavailable.
 - **Incremental hash-chain thread reuse.** Quick keeps history server-side
   per thread, while clients resend the whole transcript on every request.
   A canonical hash chain over the message list, plus fuzzy anchors and a
@@ -57,7 +68,7 @@ reuse the Quick desktop app's login.
   `Retry-After`, and steps `advanced` down to `smart` on plans that don't
   include it. Empty upstream turns stay empty, so magpie can retry or fail
   over.
-- **Tested without a real account.** 230+ `node --test` cases. Close to 80
+- **Tested without a real account.** 300+ `node --test` cases. Close to 80
   of them run end-to-end against an in-process fake Quick WebSocket server
   covering streaming, tool calls, thread reuse, failover, quota and the
   permission reviewer.
@@ -178,6 +189,7 @@ concrete model (`resolved_model_id`/`served_model_id` in `turn_usage`):
 | `balanced` | balanced | (server-routed) |
 | `smart` | smart | `us.anthropic.claude-opus-5-5` |
 | `advanced` | advanced | (may normalize to smart) |
+| `opus55` | smart (task lane) | `us.anthropic.claude-opus-5-5` (opt-in `taskLane`; OAuth only) |
 
 The `X-Magpie-Effort` header (or body's `reasoning_effort`/`thinking_effort`)
 maps to `thinking_effort`: `off/low/medium/high/max`.
@@ -297,6 +309,17 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{�
 - `toolConvention` (default `'json'`): how client tools are presented to the
   model — `'json'` asks for ```json `need_tool` blocks (works on every mode);
   `'tag'` restores the older `<tool_call>` text convention as a fallback.
+- `languageNote` (default `true`): add a “reply in the user's language”
+  instruction when the user writes Chinese/Japanese/Korean; `false` disables
+  it.
+- `taskLane` (default `false`): expose the opt-in `opus55` model and route it
+  through Quick's `task_stream` scope. Requires an OAuth sign-in (the anchor
+  CRUD uses the `qbs-event` route); with any other backend, `opus55` falls
+  back to `smart`.
+- `taskLaneStateful` (default `true`): keep task-lane threads across turns;
+  `false` makes each turn a one-shot incognito thread.
+- `taskLaneAnchorName` / `taskLaneAnchorPrompt`: override the per-account
+  scheduled anchor's name / `prompt_override`.
 
 ### Official-client conversion parity
 
@@ -350,6 +373,12 @@ browser or in a private/incognito window, without signing out of the others.
 
 ## Known limitations
 
+- **The Opus 5.5 task lane is experimental and OAuth-only.** `opus55` needs a
+  visible `scheduled` anchor agent per account; whether `task_stream` routes
+  to Opus 5.5 is decided by Quick and can change. Retirement of stale
+  task-lane threads is not scheduled automatically — the `lib/qbs.mjs`
+  soft-delete/purge helpers exist but the plugin does not run a sweeper, so
+  cloud history can accumulate if you use the lane heavily.
 - **Usage limits become 429s, with fast failover.** Quick enforces a rolling
   session bucket (minutes of agent time per window) plus a monthly bucket.
   When an account runs out, the runtime sometimes answers with a NORMAL
