@@ -18,7 +18,7 @@
  *      `quickwork-agent --outpost-only` and reuses its sign-in via
  *      /auth/sncs-session. Needs the desktop app installed + signed in.
  *
- * Options (magpie plugin options aws-quick '{…}'), all optional:
+ * Options (magpie plugin options magpie-aws-quick '{…}'), all optional:
  *   agentPath    explicit path to quickwork-agent(.exe)
  *   agentZip     explicit path to the app's resources/agent.zip (extracted on demand)
  *   userDataDir  app userData dir to probe for an already-extracted agent/
@@ -37,6 +37,8 @@
  *   oauthTimeoutMs how long to wait for the browser login (default 600000)
  *   headerWaitMs  streaming: send headers after this long even before first output (default 10000; 0 = wait for output)
  *   idleTimeoutMs abort a turn with no Quick progress for this long (default 300000; 0 = off); keepalives don't count
+ *   streamContinuations automatic in-stream continuations on mid-stream server cutoffs before visible output (default 1; 0 = off)
+ *   thinkOnlyStallMs a reasoning-only turn cut off after this long (and out of continuations) fails as a non-retryable 422 (default 240000)
  *   showQuickTools surface Quick's own tool_start events as [Quick: name] reasoning lines (default true)
  *   languageNote add a "reply in the user's language" instruction when the user
  *                writes Chinese/Japanese/Korean (default true; false = off)
@@ -62,6 +64,8 @@
  *   oversizePolicy  'compact' (default) gracefully shrinks an over-budget turn;
  *                   'refuse' returns 413 with the desktop client's own
  *                   "message too large … attach it as a file" wording
+ *   clipArchive   write the turns dropped by the 60KB frame to <store>/threads/ and point at them (default false; opt-in, writes your content to disk)
+ *   clipArchiveUpload also upload that file as a thread attachment (default false; opt-in, needs clipArchive)
  *   log          function(line) for plugin diagnostics
  *
  * Models are Quick's agent modes, not raw model ids:

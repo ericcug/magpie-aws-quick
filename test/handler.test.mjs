@@ -2878,3 +2878,162 @@ test('officialProjectInstructions maps CLAUDE.md into project_context.instructio
   assert.ok(p.project_context, 'project_context present')
   assert.ok(JSON.stringify(p.project_context.instructions).includes('ALWAYS answer in French'))
 })
+
+test('mid-stream "Something went wrong" cutoff after reasoning drains stale tail and continues in-stream on the same thread', async () => {
+  let turnNum = 0
+  const f = await startFakeQuick({
+    script: () => {
+      turnNum++
+      if (turnNum === 1) {
+        return [
+          { type: 'message_start', payload: { role: 'assistant' } },
+          { type: 'thinking_delta', payload: { delta: 'Planning the voxel village terrain and observation tower.' } },
+          // Partial buffered JSON tool call that never closed before the server cutoff.
+          { type: 'text_delta', payload: { delta: '```json\n{"status":"need_tool","calls":[{"name":"Write","input":{"content":"partial' } },
+          { type: 'error', payload: { message: 'Something went wrong — please try again.' } },
+          // Quick flushes the killed turn's trailing turn_usage + message_complete right after error.
+          { type: 'turn_usage', payload: { input_tokens: 100, output_tokens: 64000 } },
+          { type: 'message_complete', payload: {} },
+        ]
+      }
+      return [
+        { type: 'message_start', payload: { role: 'assistant' } },
+        { type: 'thinking_delta', payload: { delta: 'Resuming from observation tower and emitting Write.' } },
+        { type: 'text_delta', payload: { delta: '```json\n{"status":"need_tool","calls":[{"name":"Write","input":{"file_path":"scene.js","content":"ok"}}]}\n```' } },
+        { type: 'turn_usage', payload: { input_tokens: 120, output_tokens: 40 } },
+        { type: 'message_complete', payload: {} },
+      ]
+    },
+  })
+  try {
+    const res = await handleChatCompletions({
+      body: {
+        model: 'smart',
+        stream: true,
+        tools: [fnTool('Write')],
+        messages: [{ role: 'user', content: 'Build a voxel village' }],
+      },
+      outpostMgr: directMgr(f),
+      sessions: createSessionStore(),
+      options: { identity: 'cont-resume-acct', log: () => {} },
+    })
+    assert.equal(res.status, 200)
+    const events = await readSse(res)
+    assert.ok(!events.some((e) => e.error), 'no error chunk emitted to the client')
+    const calls = events.flatMap((e) => e.choices?.[0]?.delta?.tool_calls ?? [])
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].function.name, 'Write')
+    assert.deepEqual(JSON.parse(calls[0].function.arguments), { file_path: 'scene.js', content: 'ok' })
+    const reasoning = events.map((e) => e.choices?.[0]?.delta?.reasoning_content ?? '').join('')
+    assert.ok(reasoning.includes('Upstream stream interrupted'), 'surfaces a reasoning note when resuming')
+    assert.equal(f.state.userMessages.length, 2, 'sent original turn plus one continuation')
+    assert.equal(f.state.stopGenerations.length, 1, 'sent stop_generation to drain stale tail before continuing')
+    assert.equal(
+      f.state.userMessages[1].payload.thread_id,
+      f.state.userMessages[0].payload.thread_id,
+      'continuation reuses the exact same thread_id',
+    )
+    assert.ok(
+      f.state.userMessages[1].payload.text.includes('observation tower'),
+      'continuation carries the tail of captured reasoning',
+    )
+  } finally {
+    await f.close()
+  }
+})
+
+test('mid-stream continuation does not trigger before reasoning, after visible text, or when streamContinuations=0', async () => {
+  // 1) Fast "Something went wrong" with zero reasoning (e.g. plan-gating) must fail immediately.
+  {
+    const f = await startFakeQuick({
+      script: () => [{ type: 'error', payload: { message: 'Something went wrong — please try again.' } }],
+    })
+    try {
+      const res = await handleChatCompletions({
+        body: { model: 'smart', stream: true, messages: [{ role: 'user', content: 'hi' }] },
+        outpostMgr: directMgr(f),
+        sessions: createSessionStore(),
+        options: { identity: 'cont-noreason-acct', log: () => {} },
+      })
+      assert.equal(res.status, 502)
+      assert.equal(f.state.userMessages.length, 1)
+    } finally {
+      await f.close()
+    }
+  }
+  // 2) Visible text already emitted to the client must not trigger an in-stream continuation.
+  {
+    const f = await startFakeQuick({
+      script: () => [
+        { type: 'thinking_delta', payload: { delta: 'thinking...' } },
+        { type: 'text_delta', payload: { delta: 'Here is a visible answer that already streamed past the quota probe prefix.' } },
+        { type: 'error', payload: { message: 'Something went wrong — please try again.' } },
+      ],
+    })
+    try {
+      const res = await handleChatCompletions({
+        body: { model: 'smart', stream: true, messages: [{ role: 'user', content: 'hi' }] },
+        outpostMgr: directMgr(f),
+        sessions: createSessionStore(),
+        options: { identity: 'cont-hastext-acct', log: () => {} },
+      })
+      const events = await readSse(res)
+      assert.ok(events.some((e) => e.error), 'surfaces the error once visible text has already been emitted')
+      assert.equal(f.state.userMessages.length, 1)
+    } finally {
+      await f.close()
+    }
+  }
+  // 3) streamContinuations: 0 disables continuation even after reasoning.
+  {
+    const f = await startFakeQuick({
+      script: () => [
+        { type: 'thinking_delta', payload: { delta: 'deep reasoning...' } },
+        { type: 'error', payload: { message: 'Something went wrong — please try again.' } },
+      ],
+    })
+    try {
+      const res = await handleChatCompletions({
+        body: { model: 'smart', stream: true, messages: [{ role: 'user', content: 'hi' }] },
+        outpostMgr: directMgr(f),
+        sessions: createSessionStore(),
+        options: { identity: 'cont-disabled-acct', streamContinuations: 0, log: () => {} },
+      })
+      const events = await readSse(res)
+      assert.ok(events.some((e) => e.error), 'surfaces error when streamContinuations is 0')
+      assert.equal(f.state.userMessages.length, 1)
+    } finally {
+      await f.close()
+    }
+  }
+})
+
+test('a long reasoning-only cutoff with no continuation left fails as a non-retryable 422 (#50)', async () => {
+  const script = () => [
+    { type: 'thinking_delta', payload: { delta: 'Still writing the HUD…' } },
+    { type: 'error', payload: { message: 'Something went wrong — please try again.' } },
+  ]
+  const f = await startFakeQuick({ script })
+  try {
+    const run = (extra, stream) => handleChatCompletions({
+      body: { model: 'smart', stream, messages: [{ role: 'user', content: 'build the whole game' }] },
+      outpostMgr: directMgr(f),
+      sessions: createSessionStore(),
+      options: { identity: 'stall-acct', streamContinuations: 0, log: () => {}, ...extra },
+    })
+    const res = await run({ thinkOnlyStallMs: 0 }, false)
+    assert.equal(res.status, 422)
+    const body = await res.json()
+    assert.equal(body.error.type, 'invalid_request_error')
+    assert.match(body.error.message, /拆成更小的步骤/)
+
+    const events = await readSse(await run({ thinkOnlyStallMs: 0 }, true))
+    const err = events.find((e) => e.error)?.error
+    assert.equal(err?.code, 422)
+
+    const quick = await run({}, false)
+    assert.equal(quick.status, 502, 'a short reasoning-only failure stays retryable')
+  } finally {
+    await f.close()
+  }
+})
