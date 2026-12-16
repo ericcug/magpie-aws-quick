@@ -336,6 +336,16 @@ strips the inner quotes, so escape them there:
   needed. `false` leaves model names alone. A name you set yourself with
   `magpie model name` is never overwritten; reset it with `--reset`.
 
+- `splitContext` (default `false`) lets long messages and tool
+  results use the full frame, then splits larger inputs across turns in the
+  same thread. Each preliminary turn costs a model call and adds latency.
+  The adapter requests an acknowledgement with web search off and stops
+  on unexpected tool activity or a missing acknowledgement. Quick can still
+  start a server-side action before the adapter sees it. Use only with
+  trusted input. When on, it takes precedence over `clipArchive`.
+  Rendered input over 512 KiB, more than 12 preliminary turns, or insufficient
+  final-frame space for instructions and attachments returns HTTP 413.
+  Existing tool formatting and instruction extraction still apply.
 - `clipArchive` (default `false`, opt-in): when a rebuilt thread's transcript
   does not fit one 60KB frame, the turns that get dropped are written verbatim
   to `<store>/threads/<thread>-<time>.md` and the frame carries an index plus

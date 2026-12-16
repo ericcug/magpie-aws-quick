@@ -64,6 +64,7 @@
  *   oversizePolicy  'compact' (default) gracefully shrinks an over-budget turn;
  *                   'refuse' returns 413 with the desktop client's own
  *                   "message too large … attach it as a file" wording
+ *   splitContext send oversized input in acknowledged turns (default false, uses additional requests)
  *   clipArchive   write the turns dropped by the 60KB frame to <store>/threads/ and point at them (default false; opt-in, writes your content to disk)
  *   clipArchiveUpload also upload that file as a thread attachment (default false; opt-in, needs clipArchive)
  *   log          function(line) for plugin diagnostics
